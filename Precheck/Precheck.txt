@@ -1,0 +1,58 @@
+// =========================================================
+// CHECK 2026 SENTINEL-1 & SENTINEL-2 DATES (DARRANG FLOOD)
+// Flood event: ~August 5, 2026
+// =========================================================
+
+var darrang = ee.FeatureCollection('FAO/GAUL/2015/level2')
+  .filter(ee.Filter.eq('ADM1_NAME', 'Assam'))
+  .filter(ee.Filter.eq('ADM2_NAME', 'Darrang'))
+  .geometry();
+
+var aoi = darrang;
+Map.centerObject(aoi, 10);
+
+// 1. Sentinel-1 (Jul 1 – Sep 5, 2026)
+var s1_2026 = ee.ImageCollection('COPERNICUS/S1_GRD')
+  .filterBounds(aoi)
+  .filterDate('2026-07-01', '2026-09-05')
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+  .select('VV');
+
+print('Total S1 scenes (Jul-Sep 2026):', s1_2026.size());
+print('S1 2026 Scene List:', s1_2026.map(function(img) {
+  return ee.Feature(null, {
+    date: ee.Date(img.get('system:time_start')).format('YYYY-MM-dd'),
+    orbit: img.get('orbitProperties_pass')
+  });
+}));
+
+// 2. Sentinel-2 (<30% cloud, Jul 15 – Sep 30, 2026)
+var s2_2026 = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+  .filterBounds(aoi)
+  .filterDate('2026-07-15', '2026-09-30')
+  .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 30));
+
+print('Total S2 scenes (<30% cloud, Jul-Sep 2026):', s2_2026.size());
+print('S2 2026 Scene List:', s2_2026.map(function(img) {
+  return ee.Feature(null, {
+    date: ee.Date(img.get('system:time_start')).format('YYYY-MM-dd'),
+    cloud: img.get('CLOUDY_PIXEL_PERCENTAGE')
+  });
+}));
+var darrang = ee.FeatureCollection('FAO/GAUL/2015/level2')
+  .filter(ee.Filter.eq('ADM1_NAME', 'Assam'))
+  .filter(ee.Filter.eq('ADM2_NAME', 'Darrang'))
+  .geometry();
+
+var s1_2026 = ee.ImageCollection('COPERNICUS/S1_GRD')
+  .filterBounds(darrang)
+  .filterDate('2026-07-01', '2026-09-05')
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'));
+
+print('ASCENDING dates:', s1_2026.filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+  .aggregate_array('system:index'));
+
+print('DESCENDING dates:', s1_2026.filter(ee.Filter.eq('orbitProperties_pass', 'DESCENDING'))
+  .aggregate_array('system:index'));
