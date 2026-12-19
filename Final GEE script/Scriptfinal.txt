@@ -1,0 +1,256 @@
+// =========================================================
+// DARRANG FLOOD 2026 (EVENT: ~AUG 5, 2026)
+// Orbit: ASCENDING (S1D, 11:56 UTC) | 2 full tiles/date
+// =========================================================
+
+var darrang = ee.FeatureCollection('FAO/GAUL/2015/level2')
+  .filter(ee.Filter.eq('ADM1_NAME', 'Assam'))
+  .filter(ee.Filter.eq('ADM2_NAME', 'Darrang'))
+  .geometry();
+
+var aoi = darrang;
+Map.centerObject(aoi, 10);
+
+var s1Asc = ee.ImageCollection('COPERNICUS/S1_GRD')
+  .filterBounds(aoi)
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+  .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+  .select('VV');
+
+function getS1Date(dateStr) {
+  var start = ee.Date(dateStr);
+  return s1Asc.filterDate(start, start.advance(1, 'day'))
+    .mosaic().clip(aoi).focalMedian(50, 'circle', 'meters');
+}
+
+// 1. Pre-Flood Baseline (Apr–May 2026 dry median + Aug 01 immediate pre-flood)
+var dryPre = s1Asc.filterDate('2026-04-01', '2026-05-15')
+  .median().clip(aoi).focalMedian(50, 'circle', 'meters');
+
+var jul08 = getS1Date('2026-07-08');
+var jul20 = getS1Date('2026-07-20');
+var aug01 = getS1Date('2026-08-01'); // 4 days before flood
+var aug13 = getS1Date('2026-08-13'); // 8 days after flood
+var aug25 = getS1Date('2026-08-25'); // Late Aug
+
+// 2. Histogram for 2026-08-13 (exact 2026 valley threshold dekhne ke liye)
+print(ui.Chart.image.histogram({
+  image: aug13,
+  region: aoi,
+  scale: 50,
+  minBucketWidth: 0.5,
+  maxPixels: 1e8
+}).setOptions({
+  title: 'Darrang 2026-08-13 VV Histogram (dB)',
+  hAxis: {title: 'Backscatter (dB)'},
+  vAxis: {title: 'Pixel Count'}
+}));
+
+// 3. Permanent Water & Slope Masks
+var jrcPerm = ee.Image('JRC/GSW1_4/GlobalSurfaceWater')
+  .select('seasonality').clip(aoi).gte(10);
+var flatMask = ee.Terrain.slope(ee.Image('USGS/SRTMGL1_003')).clip(aoi).lt(5);
+
+// 4. Flood Extraction (Temporary threshold -17 dB; histogram aane pe tune karenge)
+var vvThresh = -17.0;
+var diffThresh = 2.0;
+
+var lulc = ee.Image('ESA/WorldCover/v200/2021').select('Map').clip(aoi);
+var areaKm2 = ee.Image.pixelArea().divide(1e6);
+
+function analyze(img, baseline, label) {
+  var flood = img.lt(vvThresh)
+    .and(baseline.subtract(img).gt(diffThresh))
+    .and(jrcPerm.not())
+    .and(flatMask)
+    .selfMask();
+
+  var total = areaKm2.updateMask(flood).reduceRegion({
+    reducer: ee.Reducer.sum(), geometry: aoi, scale: 20, maxPixels: 1e10
+  }).get('area');
+  var crop = areaKm2.updateMask(flood.and(lulc.eq(40))).reduceRegion({
+    reducer: ee.Reducer.sum(), geometry: aoi, scale: 20, maxPixels: 1e10
+  }).get('area');
+  var built = areaKm2.updateMask(flood.and(lulc.eq(50))).reduceRegion({
+    reducer: ee.Reducer.sum(), geometry: aoi, scale: 20, maxPixels: 1e10
+  }).get('area');
+
+  print(label + ' -> Total (km²):', total, '| Cropland:', crop, '| Built-up:', built);
+  return flood;
+}
+
+print('=== 2026 FLOOD vs DRY APR-MAY BASELINE (vvThresh=' + vvThresh + ') ===');
+var f_Jul08 = analyze(jul08, dryPre, '2026-07-08');
+var f_Jul20 = analyze(jul20, dryPre, '2026-07-20');
+var f_Aug01 = analyze(aug01, dryPre, '2026-08-01 (Pre-Aug5)');
+var f_Aug13 = analyze(aug13, dryPre, '2026-08-13 (Post-Aug5)');
+var f_Aug25 = analyze(aug25, dryPre, '2026-08-25');
+
+print('=== NEW FLOOD AFTER AUG 5 (Aug 13 vs Aug 01) ===');
+var f_NewAug13 = analyze(aug13, aug01, 'New Flood Aug 13 (vs Aug 01)');
+
+// 5. Visual Overlay + Same-Day Sentinel-2 (2026-08-13)
+var s2_Aug13 = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+  .filterBounds(aoi)
+  .filterDate('2026-08-13', '2026-08-14')
+  .mosaic().clip(aoi);
+
+Map.addLayer(aoi, {color: 'yellow'}, 'Darrang Boundary', false);
+Map.addLayer(s2_Aug13, {bands: ['B4', 'B3', 'B2'], min: 0, max: 3000}, 'S2 2026-08-13 RGB', false);
+Map.addLayer(f_Aug01, {palette: ['orange']}, 'Flood Aug 01 (vs Dry)', false);
+Map.addLayer(f_Aug13, {palette: ['0000ff']}, 'Flood Aug 13 (vs Dry)');
+Map.addLayer(f_NewAug13, {palette: ['00ffff']}, 'NEW Flood Aug 13 (vs Aug 01)', false);
+Map.addLayer(f_Aug25, {palette: ['66ccff']}, 'Flood Aug 25 (vs Dry)', false);
+
+// =========================================================
+// STEP 6 & 7: BREACH DISTANCE + S2 VALIDATION (2026-08-13)
+// =========================================================
+
+var darrang = ee.FeatureCollection('FAO/GAUL/2015/level2')
+  .filter(ee.Filter.eq('ADM1_NAME', 'Assam'))
+  .filter(ee.Filter.eq('ADM2_NAME', 'Darrang'))
+  .geometry();
+
+var aoi = darrang;
+Map.centerObject(aoi, 10);
+
+// 1. S1 2026-08-13 Flood Mask (vs Dry Apr-May 2026 Baseline)
+var s1Asc = ee.ImageCollection('COPERNICUS/S1_GRD')
+  .filterBounds(aoi)
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+  .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+  .select('VV');
+
+var dryPre = s1Asc.filterDate('2026-04-01', '2026-05-15')
+  .median().clip(aoi).focalMedian(50, 'circle', 'meters');
+var aug13 = s1Asc.filterDate('2026-08-13', '2026-08-14')
+  .mosaic().clip(aoi).focalMedian(50, 'circle', 'meters');
+
+var jrcPerm  = ee.Image('JRC/GSW1_4/GlobalSurfaceWater').select('seasonality').clip(aoi).gte(10);
+var flatMask = ee.Terrain.slope(ee.Image('USGS/SRTMGL1_003')).clip(aoi).lt(5);
+
+// Change to -17.0 if you want conservative open-water threshold
+var vvThresh = -15.0;
+var floodAug13 = aug13.lt(vvThresh)
+  .and(dryPre.subtract(aug13).gt(2.0))
+  .and(jrcPerm.not())
+  .and(flatMask)
+  .selfMask()
+  .rename('flood');
+
+// ---------------------------------------------------------
+// STEP 6: EMBANKMENT BREACH POINTS -> DISTANCE (km)
+// Replace with your real pins (or draw in GEE & rename to breachPts)
+// ---------------------------------------------------------
+var breachPts = ee.FeatureCollection([
+  ee.Feature(ee.Geometry.Point([92.03, 26.44]), {name: 'Breach_1_Example'}),
+  ee.Feature(ee.Geometry.Point([92.06, 26.47]), {name: 'Breach_2_Example'})
+]);
+
+var distKm = breachPts.distance({searchRadius: 25000, maxError: 50})
+  .divide(1000).clip(aoi).updateMask(floodAug13);
+
+var areaKm2 = ee.Image.pixelArea().divide(1e6);
+var opts = {reducer: ee.Reducer.sum(), geometry: aoi, scale: 30, maxPixels: 1e10, tileScale: 4};
+
+[1, 2, 5, 10].forEach(function(r) {
+  var zoneArea = areaKm2.updateMask(floodAug13.and(distKm.lte(r))).reduceRegion(opts).get('area');
+  print('Flooded area within ' + r + ' km of breach (km²):', zoneArea);
+});
+
+Map.addLayer(distKm, {min: 0, max: 10, palette: ['red', 'orange', 'yellow', 'blue']}, 'Dist to Breach (km)', true);
+Map.addLayer(breachPts, {color: 'black'}, 'Breach Points');
+
+// ---------------------------------------------------------
+// STEP 7: SAME-DAY SENTINEL-2 (2026-08-13) VALIDATION
+// ---------------------------------------------------------
+var s2 = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+  .filterBounds(aoi)
+  .filterDate('2026-08-13', '2026-08-14')
+  .mosaic().clip(aoi);
+
+// Cloud & cloud-shadow mask using SCL band
+var scl = s2.select('SCL');
+var clearMask = scl.neq(3).and(scl.neq(8)).and(scl.neq(9)).and(scl.neq(10)).and(scl.neq(0));
+var ndwi = s2.normalizedDifference(['B3', 'B8']).updateMask(clearMask).rename('NDWI');
+
+// S2 water reference (NDWI > 0.0) excluding permanent water
+var s2Water = ndwi.gt(0.0).and(jrcPerm.not()).and(flatMask).rename('s2_truth');
+var s1Class = floodAug13.unmask(0).updateMask(clearMask).rename('classification');
+
+Map.addLayer(s2, {bands: ['B4', 'B3', 'B2'], min: 0, max: 3000}, 'S2 2026-08-13 RGB', false);
+Map.addLayer(ndwi, {min: -0.3, max: 0.4, palette: ['brown', 'white', 'blue']}, 'S2 2026-08-13 NDWI', false);
+
+// Stratified sample: 60 Flood + 60 Non-Flood = 120 points (cloud-free area)
+var valSamples = s1Class.addBands(s2Water).stratifiedSample({
+  numPoints: 60,
+  classBand: 'classification',
+  region: aoi,
+  scale: 30,
+  seed: 42,
+  geometries: true
+});
+
+var cm = valSamples.errorMatrix('s2_truth', 'classification');
+print('=== VALIDATION: S1 Aug 13 vs S2 Aug 13 NDWI (120 pts) ===');
+print('Confusion Matrix:', cm);
+print('Overall Accuracy:', cm.accuracy());
+print('Kappa Coefficient:', cm.kappa());
+print('Producers Accuracy:', cm.producersAccuracy());
+print('Consumers Accuracy:', cm.consumersAccuracy());
+
+// Export points to CSV taaki manual check/field photo se 'truth' column verify kar sako
+Export.table.toDrive({
+  collection: valSamples,
+  description: 'Darrang_2026_Validation_120pts',
+  fileFormat: 'CSV'
+});
+var darrang = ee.FeatureCollection('FAO/GAUL/2015/level2')
+  .filter(ee.Filter.eq('ADM1_NAME', 'Assam'))
+  .filter(ee.Filter.eq('ADM2_NAME', 'Darrang'))
+  .geometry();
+
+var s1Asc = ee.ImageCollection('COPERNICUS/S1_GRD')
+  .filterBounds(darrang)
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+  .filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING'))
+  .select('VV');
+
+var dryPre = s1Asc.filterDate('2026-04-01', '2026-05-15')
+  .median().clip(darrang).focalMedian(50, 'circle', 'meters');
+var aug13 = s1Asc.filterDate('2026-08-13', '2026-08-14')
+  .mosaic().clip(darrang).focalMedian(50, 'circle', 'meters');
+
+var jrcPerm  = ee.Image('JRC/GSW1_4/GlobalSurfaceWater').select('seasonality').clip(darrang).gte(10);
+var flatMask = ee.Terrain.slope(ee.Image('USGS/SRTMGL1_003')).clip(darrang).lt(5);
+
+var floodAug13 = aug13.lt(-15.0)
+  .and(dryPre.subtract(aug13).gt(2.0))
+  .and(jrcPerm.not())
+  .and(flatMask)
+  .selfMask();
+
+// REAL BREACH POINTS (GEE order: [longitude, latitude])
+var breachPts = ee.FeatureCollection([
+  ee.Feature(ee.Geometry.Point([91.97806552260367, 26.508406296923827]), {name: 'Bengabara'}),
+  ee.Feature(ee.Geometry.Point([91.97176152759083, 26.509152482028494]), {name: 'Naharbari'})
+]);
+
+var distKm = breachPts.distance({searchRadius: 25000, maxError: 50})
+  .divide(1000).clip(darrang).updateMask(floodAug13);
+
+var areaKm2 = ee.Image.pixelArea().divide(1e6);
+var opts = {reducer: ee.Reducer.sum(), geometry: darrang, scale: 30, maxPixels: 1e10, tileScale: 4};
+
+[1, 2, 5, 10, 15].forEach(function(r) {
+  var zoneArea = areaKm2.updateMask(floodAug13.and(distKm.lte(r))).reduceRegion(opts).get('area');
+  print('Flooded area within ' + r + ' km of Bengabara/Naharbari (km²):', zoneArea);
+});
+
+Map.centerObject(breachPts, 11);
+Map.addLayer(distKm, {min: 0, max: 10, palette: ['red', 'orange', 'yellow', 'blue']}, 'Dist to Real Breach (km)');
+Map.addLayer(breachPts, {color: 'black'}, 'Bengabara & Naharbari');
+
